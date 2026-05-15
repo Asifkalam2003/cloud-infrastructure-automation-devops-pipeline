@@ -1,0 +1,146 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: EC2 application host with bootstrap, CloudWatch Agent, SSM access, and rolling-update friendly metadata.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: cloud-infra-automation
+  Environment:
+    Type: String
+    AllowedValues: [dev, staging, prod]
+    Default: dev
+  AmiId:
+    Type: AWS::EC2::Image::Id
+    Description: Amazon Linux 2023 AMI ID for the target region.
+  InstanceType:
+    Type: String
+    Default: t3.micro
+  KeyName:
+    Type: String
+    Default: ""
+    Description: Optional EC2 key pair name. Prefer SSM Session Manager in production.
+  ArtifactBucketName:
+    Type: String
+    Description: S3 artifact bucket created by the storage stack.
+  ArtifactObjectKey:
+    Type: String
+    Default: artifacts/sample-app.tar.gz
+
+Conditions:
+  HasKeyName: !Not [!Equals [!Ref KeyName, ""]]
+
+Resources:
+  AppLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/ec2/${ProjectName}/${Environment}/application"
+      RetentionInDays: 30
+
+  WebInstance:
+    Type: AWS::EC2::Instance
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT15M
+    Metadata:
+      AWS::CloudFormation::Init:
+        config:
+          packages:
+            yum:
+              amazon-cloudwatch-agent: []
+              nginx: []
+          files:
+            /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json:
+              content: !Sub |
+                {
+                  "agent": { "metrics_collection_interval": 60, "run_as_user": "root" },
+                  "logs": {
+                    "logs_collected": {
+                      "files": {
+                        "collect_list": [
+                          { "file_path": "/var/log/cloud-init-output.log", "log_group_name": "${AppLogGroup}", "log_stream_name": "{instance_id}/cloud-init" },
+                          { "file_path": "/var/log/nginx/access.log", "log_group_name": "${AppLogGroup}", "log_stream_name": "{instance_id}/nginx-access" },
+                          { "file_path": "/var/log/nginx/error.log", "log_group_name": "${AppLogGroup}", "log_stream_name": "{instance_id}/nginx-error" }
+                        ]
+                      }
+                    }
+                  },
+                  "metrics": {
+                    "append_dimensions": { "InstanceId": "${!aws:InstanceId}" },
+                    "metrics_collected": {
+                      "disk": { "measurement": ["used_percent"], "resources": ["*"] },
+                      "mem": { "measurement": ["mem_used_percent"] }
+                    }
+                  }
+                }
+              mode: "000644"
+              owner: root
+              group: root
+            /usr/share/nginx/html/index.html:
+              content: !Sub |
+                <!doctype html>
+                <html lang="en">
+                <head><meta charset="utf-8"><title>${ProjectName}</title></head>
+                <body>
+                  <h1>${ProjectName} - ${Environment}</h1>
+                  <p>Provisioned by CloudFormation and deployed through CI/CD.</p>
+                </body>
+                </html>
+              mode: "000644"
+              owner: root
+              group: root
+          services:
+            sysvinit:
+              nginx:
+                enabled: true
+                ensureRunning: true
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile:
+        Fn::ImportValue: !Sub "${ProjectName}-${Environment}-ec2-instance-profile"
+      KeyName: !If [HasKeyName, !Ref KeyName, !Ref "AWS::NoValue"]
+      SecurityGroupIds:
+        - Fn::ImportValue: !Sub "${ProjectName}-${Environment}-app-sg-id"
+      SubnetId:
+        Fn::Select:
+          - 0
+          - Fn::Split:
+              - ","
+              - Fn::ImportValue: !Sub "${ProjectName}-${Environment}-public-subnet-ids"
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash -xe
+          dnf update -y
+          /opt/aws/bin/cfn-init --stack ${AWS::StackName} --resource WebInstance --region ${AWS::Region}
+          systemctl enable amazon-cloudwatch-agent
+          /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+            -a fetch-config -m ec2 -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json -s
+          aws s3 cp "s3://${ArtifactBucketName}/${ArtifactObjectKey}" /tmp/sample-app.tar.gz || true
+          if [ -s /tmp/sample-app.tar.gz ]; then
+            mkdir -p /usr/share/nginx/html
+            tar -xzf /tmp/sample-app.tar.gz -C /usr/share/nginx/html
+            systemctl restart nginx
+          fi
+          /opt/aws/bin/cfn-signal -e $? --stack ${AWS::StackName} --resource WebInstance --region ${AWS::Region}
+      Tags:
+        - Key: Name
+          Value: !Sub "${ProjectName}-${Environment}-web-01"
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+
+Outputs:
+  InstanceId:
+    Value: !Ref WebInstance
+    Export:
+      Name: !Sub "${ProjectName}-${Environment}-instance-id"
+  PublicDnsName:
+    Value: !GetAtt WebInstance.PublicDnsName
+    Export:
+      Name: !Sub "${ProjectName}-${Environment}-public-dns"
+  ApplicationLogGroup:
+    Value: !Ref AppLogGroup
+    Export:
+      Name: !Sub "${ProjectName}-${Environment}-app-log-group"

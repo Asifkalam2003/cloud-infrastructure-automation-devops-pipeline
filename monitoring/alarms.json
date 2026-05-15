@@ -1,0 +1,16 @@
+{
+  "alarms": [
+    {
+      "name": "HighCpuAlarm",
+      "metric": "AWS/EC2 CPUUtilization",
+      "threshold": "GreaterThanThreshold 80 for 2 datapoints of 5 minutes",
+      "action": "SNS alert topic"
+    },
+    {
+      "name": "InstanceStatusAlarm",
+      "metric": "AWS/EC2 StatusCheckFailed",
+      "threshold": "GreaterThanOrEqualToThreshold 1 for 2 datapoints of 1 minute",
+      "action": "SNS alert topic"
+    }
+  ]
+}

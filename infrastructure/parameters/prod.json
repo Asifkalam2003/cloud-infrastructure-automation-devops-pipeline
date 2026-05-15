@@ -1,0 +1,15 @@
+{
+  "ProjectName": "cloud-infra-automation",
+  "Environment": "prod",
+  "AwsRegion": "us-east-1",
+  "VpcCidr": "10.60.0.0/16",
+  "PublicSubnet1Cidr": "10.60.1.0/24",
+  "PublicSubnet2Cidr": "10.60.2.0/24",
+  "AllowedHttpCidr": "0.0.0.0/0",
+  "AllowedSshCidr": "10.0.0.0/8",
+  "InstanceType": "t3.small",
+  "KeyName": "",
+  "AmiId": "ami-00000000000000000",
+  "AlertEmail": "",
+  "ArtifactObjectKey": "artifacts/sample-app.tar.gz"
+}

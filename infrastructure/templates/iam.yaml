@@ -1,0 +1,73 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: IAM roles and least-privilege policies for the cloud infrastructure automation project.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: cloud-infra-automation
+  Environment:
+    Type: String
+    AllowedValues: [dev, staging, prod]
+    Default: dev
+  ArtifactBucketName:
+    Type: String
+    Description: S3 bucket used by EC2 bootstrap and CI/CD artifact retrieval.
+
+Resources:
+  Ec2InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-${Environment}-ec2-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: !Sub "${ProjectName}-${Environment}-artifact-read"
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadApplicationArtifacts
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                Resource: !Sub "arn:aws:s3:::${ArtifactBucketName}/artifacts/*"
+              - Sid: ListArtifactPrefix
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:aws:s3:::${ArtifactBucketName}"
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - artifacts/*
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+
+  Ec2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub "${ProjectName}-${Environment}-ec2-profile"
+      Roles:
+        - !Ref Ec2InstanceRole
+
+Outputs:
+  Ec2InstanceRoleArn:
+    Description: EC2 IAM role ARN.
+    Value: !GetAtt Ec2InstanceRole.Arn
+    Export:
+      Name: !Sub "${ProjectName}-${Environment}-ec2-role-arn"
+  Ec2InstanceProfileName:
+    Description: EC2 instance profile name.
+    Value: !Ref Ec2InstanceProfile
+    Export:
+      Name: !Sub "${ProjectName}-${Environment}-ec2-instance-profile"

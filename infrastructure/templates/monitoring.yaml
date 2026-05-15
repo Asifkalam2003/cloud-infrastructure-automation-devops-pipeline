@@ -1,0 +1,123 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: CloudWatch dashboard and alarms for EC2 health, CPU, status checks, and log retention.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: cloud-infra-automation
+  Environment:
+    Type: String
+    AllowedValues: [dev, staging, prod]
+    Default: dev
+  AlertEmail:
+    Type: String
+    Default: ""
+    Description: Optional email endpoint for CloudWatch alarm notifications.
+
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, ""]]
+
+Resources:
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${ProjectName}-${Environment}-alerts"
+
+  EmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      Protocol: email
+      TopicArn: !Ref AlertTopic
+      Endpoint: !Ref AlertEmail
+
+  HighCpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: CPU exceeds 80 percent for 10 minutes.
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Dimensions:
+        - Name: InstanceId
+          Value:
+            Fn::ImportValue: !Sub "${ProjectName}-${Environment}-instance-id"
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+
+  InstanceStatusAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: EC2 instance status check failed.
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed
+      Dimensions:
+        - Name: InstanceId
+          Value:
+            Fn::ImportValue: !Sub "${ProjectName}-${Environment}-instance-id"
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub "${ProjectName}-${Environment}"
+      DashboardBody: !Sub
+        - |
+          {
+            "widgets": [
+              {
+                "type": "metric",
+                "x": 0,
+                "y": 0,
+                "width": 12,
+                "height": 6,
+                "properties": {
+                  "metrics": [
+                    [ "AWS/EC2", "CPUUtilization", "InstanceId", "${InstanceId}" ],
+                    [ ".", "StatusCheckFailed", ".", "." ]
+                  ],
+                  "region": "${AWS::Region}",
+                  "title": "EC2 CPU and Status",
+                  "period": 300
+                }
+              },
+              {
+                "type": "log",
+                "x": 0,
+                "y": 6,
+                "width": 24,
+                "height": 6,
+                "properties": {
+                  "query": "SOURCE '${LogGroup}' | fields @timestamp, @message | sort @timestamp desc | limit 50",
+                  "region": "${AWS::Region}",
+                  "title": "Latest Application Logs"
+                }
+              }
+            ]
+          }
+        - InstanceId:
+            Fn::ImportValue: !Sub "${ProjectName}-${Environment}-instance-id"
+          LogGroup:
+            Fn::ImportValue: !Sub "${ProjectName}-${Environment}-app-log-group"
+
+Outputs:
+  AlertTopicArn:
+    Value: !Ref AlertTopic
+    Export:
+      Name: !Sub "${ProjectName}-${Environment}-alert-topic-arn"
+  DashboardName:
+    Value: !Ref Dashboard
+    Export:
+      Name: !Sub "${ProjectName}-${Environment}-dashboard-name"
